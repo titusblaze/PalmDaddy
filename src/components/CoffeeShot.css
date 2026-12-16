@@ -1,0 +1,453 @@
+/* ==========================================
+   COFFEE SHOT - PREMIUM BANNER
+========================================== */
+
+.coffee-shot {
+  --coffee-radius: 24px;
+  --coffee-border: rgba(235,225,205,0.6);
+  --coffee-bg: #040303;
+
+  position: relative;
+  isolation: isolate;
+
+  display: grid;
+
+  grid-template-columns:
+    minmax(0,38%)
+    1px
+    minmax(150px,205px)
+    minmax(0,1fr)
+    82px;
+
+  grid-template-areas:
+    "image divider title copy price";
+
+  align-items: center;
+  gap: 16px;
+
+  width: 95%;
+  max-width: 1280px;
+
+  height: 145px;
+  min-height: 145px;
+
+  margin: 0 auto 55px;
+  padding: 0 24px 0 0;
+
+  box-sizing: border-box;
+  overflow: hidden;
+
+  border: 1px solid var(--coffee-border);
+  border-radius: var(--coffee-radius);
+
+  background-color: #000000;
+  background-image: none;
+}
+
+
+
+/* ==========================================
+   COFFEE IMAGE
+========================================== */
+
+.coffee-shot-image {
+  grid-area: image;
+  align-self: stretch;
+  display: block;
+
+  width: 100%;
+  height: 100%;
+
+  min-width: 0;
+  min-height: 0;
+
+  margin: 0;
+  padding: 0;
+
+  background-color: transparent;
+
+  background-image: url(
+    "https://res.cloudinary.com/db3qhuau/image/upload/v1797429940/CoffeeBackground.png"
+  );
+
+  background-repeat: no-repeat;
+  background-size: auto 110% !important;
+  background-position: left bottom;
+
+}
+
+/* ==========================================
+   DIVIDER
+========================================== */
+
+.coffee-shot-divider {
+  grid-area: divider;
+
+  display: block;
+
+  width: 1px;
+  height: 72%;
+
+  align-self: center;
+
+  background: var(--coffee-border);
+}
+
+/* ==========================================
+   TITLE
+========================================== */
+
+.coffee-shot-title {
+  grid-area: title;
+
+  align-self: center;
+
+  min-width: 0;
+
+  padding: 5px 0;
+
+  color: #ffffff;
+}
+
+.coffee-shot-title > span {
+  display: block;
+
+  margin: 0 0 7px;
+
+  color: #ffffff;
+
+  font-size: 15px;
+  font-weight: 400;
+
+  letter-spacing: 0.2em;
+  line-height: 1.2;
+}
+
+.coffee-shot-title h2 {
+  width: 100%;
+  max-width: 205px;
+
+  margin: 0;
+
+  color: #ffffff;
+
+  font-family: 'DM Sans', sans-serif;
+
+  font-size: 24px;
+  font-weight: 500;
+
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+
+  overflow-wrap: break-word;
+}
+
+/* ==========================================
+   DESCRIPTION
+========================================== */
+
+.coffee-shot-copy {
+  grid-area: copy;
+
+  width: 100%;
+  max-width: 260px;
+
+  min-width: 0;
+
+  margin: 0;
+
+  color: #e6e1d8;
+
+  font-size: 14px;
+  font-weight: 400;
+
+  line-height: 1.6;
+
+  overflow-wrap: break-word;
+}
+
+/* ==========================================
+   PRICE
+========================================== */
+
+.coffee-shot-price {
+  grid-area: price;
+
+  display: flex;
+
+  align-items: center;
+  justify-content: center;
+
+  width: 82px;
+  height: 44px;
+
+  padding: 0 12px;
+
+  box-sizing: border-box;
+
+  border: 1px solid #e9dfc9;
+  border-radius: 999px;
+
+  background: transparent;
+
+  color: #ffffff;
+
+  font-family: inherit;
+
+  font-size: 16px;
+  font-weight: 600;
+
+  white-space: nowrap;
+
+  cursor: pointer;
+
+  transition:
+    background 0.2s ease,
+    color 0.2s ease;
+}
+
+.coffee-shot-price:hover {
+  background: #e9dfc9;
+  color: #050505;
+}
+
+/* ==========================================
+   LARGE DESKTOP
+========================================== */
+
+@media (min-width:1400px) {
+
+  .coffee-shot {
+    height: 145px;
+    min-height: 145px;
+  }
+
+  .coffee-shot-image {
+    background-size: auto 100%;
+  }
+
+  .coffee-shot-title h2 {
+    font-size: 25px;
+  }
+
+  .coffee-shot-copy {
+    font-size: 14px;
+  }
+}
+
+/* ==========================================
+   TABLET
+========================================== */
+
+@media (min-width:761px) and (max-width:1050px) {
+
+  .coffee-shot {
+    grid-template-columns:
+      minmax(0,35%)
+      1px
+      minmax(135px,165px)
+      minmax(0,1fr)
+      70px;
+
+    height: 145px;
+    min-height: 145px;
+
+    gap: 12px;
+
+    padding-right: 14px;
+  }
+
+  .coffee-shot-image {
+    background-size: auto 100%;
+    background-position: center center;
+  }
+
+  .coffee-shot-title > span {
+    font-size: 13px;
+  }
+
+  .coffee-shot-title h2 {
+    font-size: 21px;
+  }
+
+  .coffee-shot-copy {
+    font-size: 12px;
+  }
+
+  .coffee-shot-price {
+    width: 70px;
+    height: 40px;
+
+    font-size: 15px;
+  }
+}
+
+/* ==========================================
+   MOBILE
+========================================== */
+
+@media (max-width:760px) {
+
+  .coffee-shot {
+    grid-template-columns:
+      minmax(0,1fr)
+      auto;
+
+    grid-template-areas:
+      "title price"
+      "copy copy"
+      "image image";
+
+    grid-template-rows:
+      auto
+      auto
+      150px;
+
+    align-items: center;
+
+    gap: 10px 12px;
+
+    width: 95%;
+    max-width: none;
+
+    height: auto;
+    min-height: 0;
+
+    margin: 0 auto 45px;
+
+    padding: 16px 16px 0;
+
+    overflow: hidden;
+
+    border-radius: 20px;
+
+    background: transparent;
+  }
+
+  /* Mobile Image */
+
+  .coffee-shot-image {
+    grid-area: image;
+
+    align-self: stretch;
+
+    width: calc(100% + 32px);
+
+    height: 150px;
+    min-height: 150px;
+
+    margin: 0 -16px;
+    padding: 0;
+
+    background-color: transparent;
+
+    background-position: left bottom;
+    background-size: cover;
+
+    background-repeat: no-repeat;
+
+    border-radius: 0 0 19px 19px;
+  }
+
+  /* Hide Divider */
+
+  .coffee-shot-divider {
+    display: none;
+  }
+
+  /* Mobile Title */
+
+  .coffee-shot-title {
+    grid-area: title;
+
+    min-width: 0;
+
+    padding: 0;
+  }
+
+  .coffee-shot-title > span {
+    font-size: 13px;
+
+    margin-bottom: 5px;
+  }
+
+  .coffee-shot-title h2 {
+    max-width: none;
+
+    font-size: clamp(19px,5vw,24px);
+
+    line-height: 1.25;
+  }
+
+  /* Mobile Description */
+
+  .coffee-shot-copy {
+    grid-area: copy;
+
+    width: 100%;
+    max-width: none;
+
+    font-size: 12px;
+
+    line-height: 1.6;
+  }
+
+  /* Mobile Price */
+
+  .coffee-shot-price {
+    grid-area: price;
+
+    justify-self: end;
+
+    width: 70px;
+    height: 39px;
+
+    font-size: 14px;
+  }
+}
+
+/* ==========================================
+   SMALL MOBILE
+========================================== */
+
+@media (max-width:380px) {
+
+  .coffee-shot {
+    grid-template-rows:
+      auto
+      auto
+      125px;
+
+    gap: 8px 9px;
+
+    padding: 14px 13px 0;
+  }
+
+  .coffee-shot-image {
+    width: calc(100% + 26px);
+
+    height: 125px;
+    min-height: 125px;
+
+    margin: 0 -13px;
+  }
+
+  .coffee-shot-title > span {
+    font-size: 12px;
+  }
+
+  .coffee-shot-title h2 {
+    font-size: 18px;
+  }
+
+  .coffee-shot-copy {
+    font-size: 11px;
+  }
+
+  .coffee-shot-price {
+    width: 64px;
+    height: 36px;
+
+    font-size: 13px;
+  }
+}
