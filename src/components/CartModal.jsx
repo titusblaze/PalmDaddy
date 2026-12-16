@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeft, Minus, Plus, X } from 'lucide-react'
+import { apiUrl } from '../lib/api.js'
 
 export default function CartModal({
   cart,
@@ -165,7 +166,7 @@ function Checkout({ entries, total, onOrderPlaced, settings }) {
     const whatsappUrl = `https://wa.me/${whatsapp}?text=${encodeURIComponent(message)}`
     const whatsappTab = window.open('about:blank', '_blank')
     try {
-      const response = await fetch('/api/orders', {
+      const response = await fetch(apiUrl('/api/orders'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

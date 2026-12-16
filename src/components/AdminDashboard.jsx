@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, BarChart3, Bell, BellRing, Check, LogOut, PackagePlus, RefreshCw, Save, Volume2, VolumeX, X } from 'lucide-react'
+import { apiUrl } from '../lib/api.js'
 
 const STAFF_KEY_STORAGE = 'palm-daddy-staff-key'
 const STAFF_NAME_STORAGE = 'palm-daddy-staff-name'
@@ -29,7 +30,7 @@ async function playOrderChime(context) {
 }
 
 async function api(path, key, options = {}) {
-  const response = await fetch(path, { ...options, headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), Authorization: `Bearer ${key}`, ...options.headers } })
+  const response = await fetch(apiUrl(path), { ...options, headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), Authorization: `Bearer ${key}`, ...options.headers } })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(data.error || 'Request failed.')
   return data

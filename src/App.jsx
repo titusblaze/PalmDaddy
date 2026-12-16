@@ -12,6 +12,7 @@ import EnquiryModal from './components/EnquiryModal.jsx'
 import { coffeeShot, products } from './data/products.js'
 import CoffeeShot from './components/CoffeeShot.jsx'
 import AdminDashboard from './components/AdminDashboard.jsx'
+import { apiUrl } from './lib/api.js'
 
 export default function App() {
   if (window.location.pathname.startsWith('/admin') || window.location.pathname.startsWith('/login') || window.location.pathname.startsWith('/staff')) return <AdminDashboard />
@@ -30,8 +31,8 @@ function Storefront() {
   useEffect(() => {
     let live = true
     Promise.all([
-      fetch('/api/products').then(response => response.ok ? response.json() : Promise.reject()).then(data => { if (live && Array.isArray(data.products) && data.products.length) setCatalog(data.products) }).catch(() => {}),
-      fetch('/api/settings').then(response => response.ok ? response.json() : Promise.reject()).then(data => { if (live && data.settings) setSiteSettings(data.settings) }).catch(() => {}),
+      fetch(apiUrl('/api/products')).then(response => response.ok ? response.json() : Promise.reject()).then(data => { if (live && Array.isArray(data.products) && data.products.length) setCatalog(data.products) }).catch(() => {}),
+      fetch(apiUrl('/api/settings')).then(response => response.ok ? response.json() : Promise.reject()).then(data => { if (live && data.settings) setSiteSettings(data.settings) }).catch(() => {}),
     ])
     return () => { live = false }
   }, [])
