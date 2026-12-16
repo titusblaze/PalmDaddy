@@ -21,7 +21,7 @@ try {
   }
 } catch { /* Missing or invalid key file is reported as an API configuration error when Sheets is used. */ }
 
-const PORT = Number(process.env.API_PORT || 3001)
+const PORT = Number(process.env.PORT || process.env.API_PORT || 3001)
 const SPREADSHEET_ID = process.env.GOOGLE_SHEETS_SPREADSHEET_ID
 const GOOGLE_APPS_SCRIPT_URL = process.env.GOOGLE_APPS_SCRIPT_URL
 const APPS_SCRIPT_API_KEY = process.env.APPS_SCRIPT_API_KEY
