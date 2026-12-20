@@ -71,6 +71,25 @@ export default function AdminDashboard() {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [posChannel, setPosChannel] = useState('Walk-in')
+  const [posFulfillment, setPosFulfillment] = useState('pickup')
+  const [posName, setPosName] = useState('')
+  const [posPhone, setPosPhone] = useState('')
+  const [posAddress, setPosAddress] = useState('')
+  const [posTable, setPosTable] = useState('')
+  const [posTime, setPosTime] = useState(() => new Date().toTimeString().slice(0, 5))
+  const [posCart, setPosCart] = useState([])
+  const [posEditSourceOrder, setPosEditSourceOrder] = useState(null)
+  const [posSubmitting, setPosSubmitting] = useState(false)
+  const posSubmitLock = useRef(false)
+  const posPendingOrderId = useRef('')
+  const [paymentModalOrder, setPaymentModalOrder] = useState(null)
+  const [paymentMethod, setPaymentMethod] = useState('Cash')
+  const [cashTendered, setCashTendered] = useState('')
+  const [packingQuantity, setPackingQuantity] = useState(0)
+  const [orderPackingDrafts, setOrderPackingDrafts] = useState({})
+  const [packingRate, setPackingRate] = useState(0)
+  const [showPaymentQr, setShowPaymentQr] = useState(false)
 
   const loadData = useCallback(async () => {
     if (!key) return
@@ -78,7 +97,7 @@ export default function AdminDashboard() {
     try {
       const [orderData, reportData, productData, settingsData, staffData] = await Promise.all([
         api(ownerMode ? '/api/admin/orders' : '/api/staff/orders', key),
-        ...(ownerMode ? [api(`/api/admin/reports?period=${period}&date=${date}`, key), api('/api/admin/products', key), api('/api/admin/settings', key), api('/api/admin/staff', key)] : [Promise.resolve(null), Promise.resolve(null), Promise.resolve(null), Promise.resolve(null)]),
+        ...(ownerMode ? [api(`/api/admin/reports?period=${period}&date=${date}`, key), api('/api/admin/products', key), api('/api/admin/settings', key), api('/api/admin/staff', key)] : [Promise.resolve(null), api('/api/products', key), Promise.resolve(null), Promise.resolve(null)]),
       ])
       const fetchedOrders = orderData.orders || []
       setOrders(fetchedOrders)
@@ -87,7 +106,8 @@ export default function AdminDashboard() {
         setNotificationCount(new Set(fetchedOrders.filter(order => order.status === 'New').map(order => order.orderId)).size)
       }
       setReport(reportData); setProducts(productData?.products || [])
-      if (settingsData?.settings) { setSiteSettings(settingsData.settings); setSettingsDraft(Object.fromEntries(settingsData.settings.map(item => [item.key, item.value]))) }
+      if (!ownerMode && orderData.packingSettings) setPackingRate(Number(orderData.packingSettings.pricePerProduct || 0))
+      if (settingsData?.settings) { setSiteSettings(settingsData.settings); setSettingsDraft(Object.fromEntries(settingsData.settings.map(item => [item.key, item.value]))); const packingSetting = settingsData.settings.find(item => item.key === 'packing_charge_per_product'); if (packingSetting) setPackingRate(Number(packingSetting.value || 0)) }
       setStaffMembers(staffData?.staff || [])
     } catch (e) { setError(e.message) } finally { setBusy(false) }
   }, [key, period, date, ownerMode])
@@ -174,10 +194,29 @@ export default function AdminDashboard() {
   }, [orders])
   const todayIndia = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
   const allFinishedOrders = groupedOrders.filter(order => order.status === 'Completed')
+  const dispatchedOrders = groupedOrders.filter(order => isWebsiteOrder(order) && order.status === 'Dispatched')
   const finishedToday = allFinishedOrders.filter(order => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(order.completedAt || order.createdAt)) === todayIndia)
   const visibleOrders = section === 'finished'
     ? (ownerMode ? allFinishedOrders : finishedToday)
-    : groupedOrders.filter(order => order.status !== 'Completed')
+    : section === 'dispatched'
+      ? dispatchedOrders
+      : groupedOrders.filter(order => !['Completed', 'Dispatched', 'Edited'].includes(order.status))
+  const activePosProducts = products.filter(product => product.active !== false)
+  const posCategoryGroups = (() => {
+    const groups = new Map()
+    for (const product of activePosProducts) {
+      const category = String(product.category || 'Other').trim() || 'Other'
+      if (!groups.has(category)) groups.set(category, [])
+      groups.get(category).push(product)
+    }
+    const preferred = ['Pathaneer', 'Coffee']
+    return [...groups.entries()].sort(([a], [b]) => {
+      const ai = preferred.findIndex(name => name.toLowerCase() === a.toLowerCase())
+      const bi = preferred.findIndex(name => name.toLowerCase() === b.toLowerCase())
+      if (ai !== -1 || bi !== -1) return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi)
+      return a.localeCompare(b)
+    })
+  })()
 
   function logIn(event) {
     event.preventDefault(); const candidate = loginValue.trim()
@@ -237,32 +276,138 @@ export default function AdminDashboard() {
       [order.orderId]: { ...paymentDraft(order), ...patch },
     }))
   }
+  function isWebsiteOrder(order) { return String(order.channel || '').trim().toLowerCase() === 'website' }
   async function finishOrder(order) {
-    const draft = paymentDraft(order)
+    if (isWebsiteOrder(order)) {
+      const isDelivery = String(order.fulfillment || '').toLowerCase() === 'delivery'
+      const nextStatus = isDelivery ? 'Dispatched' : 'Completed'
+      const startedAt = Date.now()
+      setError('')
+      setFinishProgress({ phase: 'saving', orderId: order.orderId, status: nextStatus })
+      const saved = await updateOrder(order.orderId, { status: nextStatus })
+      await new Promise(resolve => window.setTimeout(resolve, Math.max(0, 900 - (Date.now() - startedAt))))
+      setFinishProgress(saved ? { phase: 'success', orderId: order.orderId, status: nextStatus } : { phase: 'error', orderId: order.orderId, status: nextStatus })
+      if (saved && order.status === 'New') setNotificationCount(count => Math.max(0, count - 1))
+      return
+    }
     const decision = orderDecision(order)
-    const missing = []
-    if (!decision) missing.push('Status')
-    if (decision === 'Completed' && (draft.amountReceived === '' || draft.amountReceived === null || draft.amountReceived === undefined || !Number.isFinite(Number(draft.amountReceived)))) missing.push('Amount received')
-    if (decision === 'Completed' && !draft.paymentMode) missing.push('Payment mode')
-    if (missing.length) { setError(`Fill in ${missing.join(', ')} before saving this order.`); return }
-    const patch = decision === 'Cancelled'
-      ? { status: 'Cancelled', amountReceived: order.amountReceived || 0, paymentMode: order.paymentMode || '' }
-      : { status: 'Completed', amountReceived: Number(draft.amountReceived), paymentMode: draft.paymentMode }
+    if (!decision) { setError('Choose Completed or Cancel before finishing this order.'); return }
+    if (decision === 'Cancelled') {
+      const startedAt = Date.now()
+      setFinishProgress({ phase: 'saving', orderId: order.orderId, status: decision })
+      const saved = await updateOrder(order.orderId, { status: 'Cancelled', amountReceived: order.amountReceived || 0, paymentMode: order.paymentMode || '' })
+      await new Promise(resolve => window.setTimeout(resolve, Math.max(0, 1200 - (Date.now() - startedAt))))
+      setFinishProgress(saved ? { phase: 'success', orderId: order.orderId, status: decision } : { phase: 'error', orderId: order.orderId, status: decision })
+      return
+    }
+    setError('')
+    setPaymentMethod('Cash')
+    const selectedPackingCount = Number(orderPackingDrafts[order.orderId] ?? order.packingQuantity ?? 0)
+    setCashTendered((Number(order.baseTotal ?? order.total ?? 0) + selectedPackingCount * packingRate).toFixed(2))
+    setPackingQuantity(selectedPackingCount)
+    setShowPaymentQr(false)
+    setPaymentModalOrder(order)
+  }
+  async function confirmOrderPayment() {
+    if (!paymentModalOrder) return
+    const order = paymentModalOrder
+    const baseTotal = Number(order.baseTotal ?? order.total ?? 0)
+    const packingCharge = Math.max(0, Number(packingQuantity || 0)) * packingRate
+    const total = baseTotal + packingCharge
+    if (paymentMethod === 'QR Pay' && !showPaymentQr) {
+      setShowPaymentQr(true)
+      return
+    }
+    if (paymentMethod === 'QR Pay' && !window.confirm('Have you checked the actual UPI payment in your bank/UPI app? Only continue if payment is received.')) return
+    setPaymentModalOrder(null)
+    setShowPaymentQr(false)
     const startedAt = Date.now()
-    setFinishProgress({ phase: 'saving', orderId: order.orderId, status: decision })
-    const saved = await updateOrder(order.orderId, patch)
-    await new Promise(resolve => window.setTimeout(resolve, Math.max(0, 2000 - (Date.now() - startedAt))))
+    setFinishProgress({ phase: 'saving', orderId: order.orderId, status: 'Completed' })
+    const saved = await updateOrder(order.orderId, {
+      status: 'Completed',
+      amountReceived: total,
+      paymentMode: paymentMethod,
+      packingQuantity: Number(packingQuantity || 0),
+    })
+    await new Promise(resolve => window.setTimeout(resolve, Math.max(0, 1200 - (Date.now() - startedAt))))
     if (saved) {
       setPaymentDrafts(current => { const next = { ...current }; delete next[order.orderId]; return next })
       setStatusDrafts(current => { const next = { ...current }; delete next[order.orderId]; return next })
-      setFinishProgress({ phase: 'success', orderId: order.orderId, status: decision })
+      setFinishProgress({ phase: 'success', orderId: order.orderId, status: 'Completed' })
       if (order.status === 'New') setNotificationCount(count => Math.max(0, count - 1))
       setNewOrderNotice(current => current?.orderId === order.orderId ? null : current)
       setLastNewOrderNotice(current => current?.orderId === order.orderId ? null : current)
     } else {
-      setFinishProgress({ phase: 'error', orderId: order.orderId, status: decision })
+      setFinishProgress({ phase: 'error', orderId: order.orderId, status: 'Completed' })
     }
   }
+  function addPosProduct(product) {
+    setPosCart(current => {
+      const existing = current.find(item => item.id === product.id)
+      if (existing) return current.map(item => item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item)
+      return [...current, { id: product.id, name: product.name, price: Number(product.price), quantity: 1 }]
+    })
+  }
+  function updatePosQuantity(id, quantity) {
+    setPosCart(current => quantity < 1 ? current.filter(item => item.id !== id) : current.map(item => item.id === id ? { ...item, quantity } : item))
+  }
+  function startEditOrder(order) {
+    // Delivery orders are intentionally read-only in the staff dashboard.
+    if (ownerMode || String(order.fulfillment || '').toLowerCase() === 'delivery' || ['Completed', 'Cancelled', 'Edited'].includes(order.status)) return
+    setPosEditSourceOrder(order)
+    setPosName(order.name || '')
+    setPosPhone(order.phone || '')
+    setPosChannel(['Walk-in', 'Phone', 'WhatsApp', 'Instagram'].includes(order.channel) ? order.channel : 'Walk-in')
+    setPosFulfillment(order.fulfillment || 'pickup')
+    setPosAddress(order.address || '')
+    setPosTable(order.tableNumber || '')
+    setPosTime(order.preferredTime || new Date().toTimeString().slice(0, 5))
+    setPosCart((order.items || []).map(item => ({
+      id: item.productId || item.id,
+      name: item.product || item.name,
+      price: Number(item.unitPrice || (Number(item.quantity) ? Number(item.lineTotal) / Number(item.quantity) : 0)),
+      quantity: Number(item.quantity || 1),
+    })))
+    setError(''); setMessage(`Editing ${order.orderId}. Add or change products, then create the edited order.`)
+    setSection('new-order')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  async function createStaffOrder(event) {
+    event.preventDefault(); setError(''); setMessage('')
+    if (!posCart.length) { setError('Add at least one product to the order.'); return }
+    const originalId = posEditSourceOrder?.orderId || ''
+    if (posSubmitLock.current) return
+    if (posEditSourceOrder && String(posEditSourceOrder.fulfillment || '').toLowerCase() === 'delivery') {
+      setError('Delivery orders cannot be edited.')
+      return
+    }
+    const baseId = originalId ? originalId.replace(/^PD-ED-/i, 'PD-') : ''
+    const generatedOrderId = originalId ? `PD-ED-${baseId.slice(3)}` : `PD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+    const orderId = posPendingOrderId.current || generatedOrderId
+    posPendingOrderId.current = orderId
+    const body = {
+      orderId, ...(originalId ? { originalOrderId: originalId } : {}), name: posName.trim(), phone: posPhone.trim(), channel: posChannel,
+      fulfillment: posFulfillment, address: posFulfillment === 'delivery' ? posAddress.trim() : '',
+      tableNumber: posFulfillment === 'dine-in' ? posTable.trim() : '',
+      preferredTime: posFulfillment === 'dine-in' ? '' : posTime,
+      items: posCart.map(item => ({ id: item.id, quantity: item.quantity })),
+    }
+    posSubmitLock.current = true
+    setPosSubmitting(true)
+    try {
+      const result = await api('/api/staff/orders', key, { method: 'POST', body: JSON.stringify(body) })
+      if (posEditSourceOrder) {
+        setMessage('Order Updated Successfully!')
+      } else {
+        setMessage(`Staff order ${result.orderId} created successfully.`)
+      }
+      posPendingOrderId.current = ''
+      setPosCart([]); setPosName(''); setPosPhone(''); setPosAddress(''); setPosTable(''); setPosEditSourceOrder(null)
+      setSection('orders'); await loadData()
+    } catch (e) { setError(e.message) } finally { posSubmitLock.current = false; setPosSubmitting(false) }
+  }
+
   function editProduct(product) {
     setEditingId(product.id); setProductForm({ ...product, ingredients: (product.ingredients || []).join(', ') }); setSection('products'); window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -307,23 +452,141 @@ export default function AdminDashboard() {
   </form></div>
 
   return <div className="admin-page">
+    <style>{`
+      /* Palm Daddy POS theme: replace browser-white form controls */
+      .admin-page input:not([type="checkbox"]):not([type="radio"]),
+      .admin-page select,
+      .admin-page textarea {
+        box-sizing: border-box !important;
+        min-height: 42px !important;
+        padding: 10px 12px !important;
+        color: #eee7d8 !important;
+        background: #171610 !important;
+        border: 1px solid rgba(215, 189, 125, .38) !important;
+        border-radius: 9px !important;
+        color-scheme: dark;
+        box-shadow: none !important;
+      }
+      .admin-page .admin-form-grid input,
+      .admin-page .admin-form-grid select,
+      .admin-page .admin-form-grid textarea {
+        width: 100% !important;
+        min-height: 42px !important;
+      }
+      .admin-page input::placeholder,
+      .admin-page textarea::placeholder {
+        color: #928b7d !important;
+        opacity: 1;
+      }
+      .admin-page select option {
+        color: #eee7d8;
+        background: #171610;
+      }
+      .admin-page input:focus,
+      .admin-page select:focus,
+      .admin-page textarea:focus {
+        border-color: #d7bd7d !important;
+        outline: 2px solid rgba(215, 189, 125, .16) !important;
+        outline-offset: 1px;
+      }
+      /* Keep product names in a separate row below their thumbnails */
+      .admin-page .admin-product-form article > div:first-child {
+        flex: 0 0 154px;
+        height: 154px !important;
+        overflow: visible;
+      }
+      .admin-page .admin-product-form article > div:first-child img {
+        width: 100% !important;
+        height: 100% !important;
+        object-fit: contain !important;
+        display: block;
+      }
+      .admin-page .admin-product-form article > div:last-child {
+        position: static !important;
+        display: flex !important;
+        flex-direction: column;
+        align-items: stretch;
+        padding: 8px 11px 10px !important;
+        gap: 3px !important;
+        background: transparent !important;
+      }
+      .admin-page .admin-product-form article > div:last-child b {
+        position: static !important;
+        inset: auto !important;
+        display: block;
+        min-height: 0 !important;
+        margin: 0 0 2px !important;
+        color: #f3ead7 !important;
+        background: transparent !important;
+        text-shadow: none !important;
+        line-height: 1.35;
+      }
+    `}</style>
     <header className="admin-topbar"><a className="admin-brand" href="/">PALM DADDY <small>{ownerMode ? 'OWNER CONTROL' : 'STAFF ORDERS'}</small></a><div>{!ownerMode && <span className="admin-user-badge"><span className="admin-user-avatar">{activeStaffName.slice(0, 1).toUpperCase() || 'S'}</span><b>{activeStaffName || 'Staff'}</b></span>}{!ownerMode && <button className="admin-notification-button" aria-label={`${notificationCount} notifications`} title={notificationCount ? `${notificationCount} new order notifications` : 'No new order notifications'} onClick={() => { if (lastNewOrderNotice) { setNewOrderNotice({ ...lastNewOrderNotice, count: notificationCount }); setLastNewOrderNotice(null); setNotificationCount(0) } }}><Bell size={17} />{notificationCount > 0 && <span>{notificationCount > 99 ? '99+' : notificationCount}</span>}</button>}{!ownerMode && <button className={`admin-notification-button ${soundEnabled ? 'is-sound-on' : 'is-sound-off'}`} aria-label={soundEnabled ? 'Turn order sound off' : 'Turn order sound on'} title={soundEnabled ? 'Order sound is on' : 'Enable order sound'} onClick={toggleOrderSound}>{soundEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}</button>}<a className="admin-store-link" href="/">View store</a><button className="admin-logout" onClick={logOut}><LogOut size={15} /> Log out</button></div></header>
     <main className="admin-main">
       <div className="admin-title-row"><div><span className="admin-kicker">OPERATIONS · BENGALURU</span><h1>{ownerMode ? 'Owner dashboard' : 'Customer orders'}</h1><p>{ownerMode ? 'Orders, collections, sales reports, and your full drinks catalog.' : 'Review incoming orders, record collected payment, process or cancel.'}</p></div><button className="admin-refresh" disabled={busy} onClick={loadData}><RefreshCw size={15} /> Refresh</button></div>
       {(error || message) && <div className={`admin-alert ${error ? 'is-error' : ''}`}>{error || message}<button onClick={() => { setError(''); setMessage('') }}><X size={14} /></button></div>}
       {!ownerMode && newOrderNotice && <div className="admin-new-order-notice" role="status"><BellRing size={20} /><div><b>{newOrderNotice.count === 1 ? 'New order received' : `${newOrderNotice.count} new orders received`}</b><span>{newOrderNotice.orderId}{newOrderNotice.count > 1 ? ' and more' : ''}</span></div><button className="admin-primary" onClick={() => { setSection('orders'); setNewOrderNotice(null); setLastNewOrderNotice(null); setNotificationCount(0); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>View order</button><button className="admin-notice-close" aria-label="Dismiss notification" onClick={() => { setNewOrderNotice(null); setLastNewOrderNotice(null); setNotificationCount(0) }}><X size={16} /></button></div>}
       {ownerMode && <section className="admin-report-panel"><div className="admin-section-heading"><div><BarChart3 size={18} /><h2>Sales reports</h2></div><div className="admin-report-filters"><select value={period} onChange={e => setPeriod(e.target.value)}><option value="day">Daily</option><option value="month">Monthly</option></select><input type={period === 'day' ? 'date' : 'month'} value={period === 'day' ? date : date.slice(0, 7)} onChange={e => setDate(period === 'day' ? e.target.value : `${e.target.value}-01`)} /></div></div>
-        <div className="admin-kpis"><article><span>Orders</span><strong>{report?.orderCount ?? '—'}</strong></article><article><span>Sales</span><strong>₹{report?.revenue ?? '—'}</strong></article><article><span>Received</span><strong>₹{report?.amountReceived ?? '—'}</strong></article><article><span>Cash received</span><strong>₹{report?.cashReceived ?? '—'}</strong></article><article><span>Online received</span><strong>₹{report?.onlineReceived ?? '—'}</strong></article><article><span>Units sold</span><strong>{report?.unitsSold ?? '—'}</strong></article><article><span>Avg. order</span><strong>₹{report?.averageOrderValue ?? '—'}</strong></article><article><span>Cancelled</span><strong>{report?.cancelledOrders ?? '—'}</strong></article></div>
+        <div className="admin-kpis"><article><span>Orders</span><strong>{report?.orderCount ?? '—'}</strong></article><article><span>Sales</span><strong>₹{report?.revenue ?? '—'}</strong></article><article><span>Received</span><strong>₹{report?.amountReceived ?? '—'}</strong></article><article><span>Cash received</span><strong>₹{report?.cashReceived ?? '—'}</strong></article><article><span>QR Pay received</span><strong>₹{report?.onlineReceived ?? '—'}</strong></article><article><span>Units sold</span><strong>{report?.unitsSold ?? '—'}</strong></article><article><span>Avg. order</span><strong>₹{report?.averageOrderValue ?? '—'}</strong></article><article><span>Cancelled</span><strong>{report?.cancelledOrders ?? '—'}</strong></article></div>
         <div className="admin-products-report"><b>Best sellers</b>{report?.topProducts?.length ? report.topProducts.slice(0, 5).map(p => <span key={p.product}>{p.product} <small>{p.units} sold · ₹{p.revenue}</small></span>) : <span className="admin-muted">No sales in this period yet.</span>}</div>
       </section>}
-      <nav className="admin-tabs"><button className={section === 'orders' ? 'active' : ''} onClick={() => setSection('orders')}>Orders <span>{groupedOrders.filter(order => order.status !== 'Completed').length}</span></button><button className={section === 'finished' ? 'active' : ''} onClick={() => setSection('finished')}>{ownerMode ? 'Finished orders' : 'Finished today'} <span>{ownerMode ? allFinishedOrders.length : finishedToday.length}</span></button>{ownerMode && <><button className={section === 'settings' ? 'active' : ''} onClick={() => setSection('settings')}>Website Settings</button><button className={section === 'products' ? 'active' : ''} onClick={() => setSection('products')}>Products <span>{products.length}</span></button><button className={section === 'staff' ? 'active' : ''} onClick={() => setSection('staff')}>Staff Access <span>{staffMembers.length}</span></button><button onClick={initializeSheets} disabled={busy}>Initialize Sheets</button></>}</nav>
-      {(section === 'orders' || section === 'finished') ? <section className="admin-content-panel"><div className="admin-section-heading"><div><h2>{section === 'finished' ? (ownerMode ? 'All finished orders' : 'Finished today') : 'Customer orders'}</h2><p>{section === 'finished' ? (ownerMode ? 'Complete finished-order history.' : `Finished orders for ${todayIndia}; this list starts fresh each day.`) : 'Order lines are stored individually in Sheets; status, amount received, and payment mode apply to the whole order.'}</p></div></div>
+      <nav className="admin-tabs"><button className={section === 'orders' ? 'active' : ''} onClick={() => setSection('orders')}>Orders <span>{groupedOrders.filter(order => !['Completed', 'Dispatched', 'Edited'].includes(order.status)).length}</span></button><button className={section === 'dispatched' ? 'active' : ''} onClick={() => setSection('dispatched')}>Dispatched <span>{dispatchedOrders.length}</span></button>{!ownerMode && <button className={section === 'new-order' ? 'active' : ''} onClick={() => setSection('new-order')}>＋ New Order</button>}<button className={section === 'finished' ? 'active' : ''} onClick={() => setSection('finished')}>{ownerMode ? 'Finished orders' : 'Finished today'} <span>{ownerMode ? allFinishedOrders.length : finishedToday.length}</span></button>{ownerMode && <><button className={section === 'settings' ? 'active' : ''} onClick={() => setSection('settings')}>Website Settings</button><button className={section === 'products' ? 'active' : ''} onClick={() => setSection('products')}>Products <span>{products.length}</span></button><button className={section === 'staff' ? 'active' : ''} onClick={() => setSection('staff')}>Staff Access <span>{staffMembers.length}</span></button><button onClick={initializeSheets} disabled={busy}>Initialize Sheets</button></>}</nav>
+      {!ownerMode && section === 'new-order' ? <section className="admin-content-panel">
+        <div className="admin-section-heading"><div><h2>{posEditSourceOrder ? 'Edit staff order' : 'New staff order'}</h2><p>{posEditSourceOrder ? `Editing ${posEditSourceOrder.orderId}. Existing items are loaded; add, remove, or change quantities.` : 'Create a walk-in or assisted order. Product prices are taken from the live catalog.'}</p></div></div>
+        <form className="admin-product-form" onSubmit={createStaffOrder}>
+          <h3>Customer details</h3><div className="admin-form-grid">
+            <label>Customer name<input required minLength="2" value={posName} onChange={e => setPosName(e.target.value)} placeholder="Customer name" /></label>
+            <label>Mobile number<input required inputMode="tel" value={posPhone} onChange={e => setPosPhone(e.target.value)} placeholder="10-digit mobile number" /></label>
+            <label>Order channel<select value={posChannel} onChange={e => setPosChannel(e.target.value)}><option>Walk-in</option><option>Phone</option><option>WhatsApp</option><option>Instagram</option></select></label>
+            <label>Fulfilment<select value={posFulfillment} onChange={e => setPosFulfillment(e.target.value)}><option value="dine-in">Dine-in</option><option value="pickup">Takeaway / Pickup</option><option value="delivery">Delivery</option></select></label>
+            {posFulfillment === 'dine-in' ? <label>Table number<input required value={posTable} onChange={e => setPosTable(e.target.value)} /></label> : <label>Preferred time<input required type="time" value={posTime} onChange={e => setPosTime(e.target.value)} /></label>}
+            {posFulfillment === 'delivery' && <label className="wide">Delivery address<textarea required rows="2" value={posAddress} onChange={e => setPosAddress(e.target.value)} /></label>}
+          </div>
+          <div style={{ marginTop: 22 }}>
+            <h3 style={{ marginBottom: 14 }}>Select products</h3>
+            {posCategoryGroups.length ? posCategoryGroups.map(([category, categoryProducts]) => (
+              <section key={category} style={{ marginBottom: 24 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, paddingBottom: 9, borderBottom: '1px solid rgba(231,214,180,.2)' }}>
+                  <h3 style={{ margin: 0, fontSize: 18, letterSpacing: '.01em' }}>{category}</h3>
+                  <span style={{ color: '#aaa69a', fontSize: 11 }}>{categoryProducts.length} products</span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(155px, 1fr))', gap: 12 }}>
+                  {categoryProducts.map(product => {
+                    const selected = posCart.find(item => item.id === product.id)
+                    return <article key={product.id} style={{ minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', border: '1px solid rgba(231,214,180,.2)', borderRadius: 12, background: 'linear-gradient(145deg, rgba(255,255,255,.045), rgba(0,0,0,.18))' }}>
+                      <div style={{ height: 132, padding: 9, display: 'grid', placeItems: 'center', background: 'rgba(255,255,255,.025)' }}>
+                        {product.image ? <img src={product.image} alt={product.name} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'contain', borderRadius: 8 }} /> : <span style={{ color: '#aaa69a', fontSize: 12 }}>No image</span>}
+                      </div>
+                      <div style={{ padding: '10px 11px 11px', display: 'grid', gap: 7, flex: 1 }}>
+                        <b style={{ fontSize: 13, lineHeight: 1.35, minHeight: 34 }}>{product.name}</b>
+                        <strong style={{ color: '#d7bd7d', fontSize: 13 }}>₹{Number(product.price || 0).toFixed(0)}</strong>
+                        <button type="button" className={selected ? 'admin-primary' : 'admin-secondary'} onClick={() => addPosProduct(product)} style={{ width: '100%', marginTop: 2, padding: '8px 10px' }}>{selected ? `Add more · ${selected.quantity} added` : '＋ Add'}</button>
+                      </div>
+                    </article>
+                  })}
+                </div>
+              </section>
+            )) : <p className="admin-muted">No active products available.</p>}
+          </div>
+          <h3>Order items</h3>{posCart.length ? <div className="admin-order-lines">{posCart.map(item => <div className="admin-order-line" key={item.id}><div className="admin-order-product"><b>{item.name}</b><span>₹{item.price} each</span></div><label>Qty<input aria-label={`Quantity for ${item.name}`} type="number" min="0" max="99" value={item.quantity} onChange={e => updatePosQuantity(item.id, Number(e.target.value))} /></label><strong>₹{item.price * item.quantity}</strong></div>)}</div> : <p className="admin-muted">No products added yet.</p>}
+          <div className="admin-payment-line"><span>Product total</span><b>₹{posCart.reduce((sum, item) => sum + item.price * item.quantity, 0)}</b></div>
+          <div className="admin-form-buttons"><button className="admin-primary" type="submit" disabled={posSubmitting || !posCart.length}>{posSubmitting ? (posEditSourceOrder ? 'Saving edited order…' : 'Creating order…') : (posEditSourceOrder ? 'Create edited order' : 'Create order')}</button><button className="admin-secondary" type="button" onClick={() => { setPosCart([]); setPosName(''); setPosPhone(''); setPosAddress(''); setPosTable(''); setPosEditSourceOrder(null) }}>Clear</button>{posEditSourceOrder && <button className="admin-secondary" type="button" onClick={() => { setPosCart([]); setPosName(''); setPosPhone(''); setPosAddress(''); setPosTable(''); setPosEditSourceOrder(null); setSection('orders') }}>Cancel edit</button>}</div>
+        </form>
+      </section> : (section === 'orders' || section === 'finished' || section === 'dispatched') ? <section className="admin-content-panel"><div className="admin-section-heading"><div><h2>{section === 'finished' ? (ownerMode ? 'All finished orders' : 'Finished today') : section === 'dispatched' ? 'Dispatched website orders' : 'Customer orders'}</h2><p>{section === 'finished' ? (ownerMode ? 'Complete finished-order history.' : `Finished orders for ${todayIndia}; this list starts fresh each day.`) : section === 'dispatched' ? 'Delivery orders moved here after staff marks them Dispatched. Update to Delivered later when courier confirmation is available.' : 'Order lines are stored individually in Sheets; status, amount received, and payment mode apply to the whole order.'}</p></div></div>
         {visibleOrders.length ? <div className="admin-order-list">{visibleOrders.map(order => <article className={`admin-order-card ${order.status === 'Cancelled' ? 'is-cancelled' : ''}`} key={order.orderId}>
-          <div className="admin-order-head"><div><b>{order.orderId}</b><span>{new Date(order.createdAt).toLocaleString('en-IN')}</span></div><strong>₹{order.total}</strong></div>
-          <div className="admin-order-info"><span><b>{order.name}</b> · {order.phone}</span><span>{order.fulfillment}{order.tableNumber ? ` · Table ${order.tableNumber}` : ''}{order.preferredTime ? ` · ${order.preferredTime}` : ''}</span>{order.address && <span>{order.address}</span>}</div>
+          <div className="admin-order-head"><div><b>{order.orderId}</b><span>{new Date(order.createdAt).toLocaleString('en-IN')}</span>{isWebsiteOrder(order) && <><span style={{display:'block',marginTop:5,fontWeight:700,color:'#d7bd7d'}}>WEBSITE · {String(order.fulfillment || '').toLowerCase() === 'delivery' ? 'Delivery' : 'Pick Up'}</span><span style={{display:'block',fontSize:11,letterSpacing:'.04em'}}>TRACK ID: {order.orderId}</span></>}</div>{isWebsiteOrder(order) ? <div style={{textAlign:'right',padding:'7px 11px',borderRadius:10,background:'rgba(34,197,94,.12)',border:'1px solid rgba(34,197,94,.38)',color:'#4ade80',whiteSpace:'nowrap'}}><small style={{display:'block',fontSize:10,fontWeight:700}}>CHECKOUT TOTAL</small><strong style={{fontSize:17}}>₹{Number(order.total || 0).toFixed(2)}</strong></div> : <strong>₹{order.total}</strong>}</div>
+          <div className="admin-order-info"><span><b>{order.name}</b> · {order.phone}</span><span>{order.fulfillment}{order.tableNumber ? ` · Table ${order.tableNumber}` : ''}{order.preferredTime ? ` · ${order.preferredTime}` : ''}{order.channel && order.channel !== 'Website' ? ` · ${order.channel}` : ''}</span>{order.address && <span>{order.address}</span>}</div>
           <div className="admin-order-lines">{order.items.map((line, i) => <div className="admin-order-line" key={`${line.productId || line.product}-${i}`}><div className="admin-order-product"><b>{line.product}</b><small>{line.category || 'Product'}</small></div><span className="admin-order-quantity">× {line.quantity}</span><strong>₹{line.lineTotal}</strong></div>)}</div>
-          {(() => { const draft = paymentDraft(order); const decision = orderDecision(order); const isFinal = ['Completed', 'Cancelled'].includes(order.status); const isCancelling = decision === 'Cancelled'; return <><div className="admin-order-controls"><label>Status<select required value={decision} disabled={isFinal} onChange={e => { const nextStatus = e.target.value; setStatusDrafts(current => ({ ...current, [order.orderId]: nextStatus })); if (nextStatus === 'Completed') setPaymentDraft(order, { amountReceived: order.total }) }}><option value="">Select status</option><option value="Completed">Completed</option><option value="Cancelled">Cancel</option></select></label><label>Amount received (₹)<input type="number" min="0" max={order.total} step="1" value={draft.amountReceived} disabled={isFinal || isCancelling} onChange={e => setPaymentDraft(order, { amountReceived: e.target.value })} /></label><label>Payment mode<select value={draft.paymentMode} disabled={isFinal || isCancelling} onChange={e => setPaymentDraft(order, { paymentMode: e.target.value })}><option value="">Select mode</option><option value="Cash">Cash</option><option value="Online">Online</option></select></label></div><div className="admin-order-actions">{isFinal ? <span className={`admin-order-final-state ${order.status === 'Cancelled' ? 'is-cancelled' : ''}`}>{order.status === 'Completed' ? 'Order finished' : 'Order cancelled'}</span> : <button className={isCancelling ? 'admin-cancel-order' : 'admin-finish-order'} onClick={() => finishOrder(order)}>{isCancelling ? 'Save cancellation' : 'Finish order'}</button>}</div></> })()}
-          <div className="admin-payment-line"><span>Received <b>₹{order.amountReceived || 0}</b></span><span>Balance <b>₹{Math.max(0, order.total - (order.amountReceived || 0))}</b></span></div>
+          {!isWebsiteOrder(order) && order.status !== 'Cancelled' && <div className="admin-order-packing" style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) auto', alignItems: 'end', gap: 12, margin: '14px 0', padding: '12px 14px', border: '1px solid rgba(215,189,125,.22)', borderRadius: 10, background: 'rgba(215,189,125,.045)' }}>
+            <label style={{ display: 'grid', gap: 5, maxWidth: 300 }}>Products to pack <small style={{ color: '#aaa69a' }}>Choose packing quantity for this order.</small>
+              <input aria-label={`Products to pack for ${order.orderId}`} type="number" min="0" max={order.items.reduce((n, item) => n + Number(item.quantity || 0), 0)} step="1" value={orderPackingDrafts[order.orderId] ?? order.packingQuantity ?? 0} disabled={order.status === 'Completed'} onChange={e => { const max = order.items.reduce((n, item) => n + Number(item.quantity || 0), 0); const next = Math.max(0, Math.min(Number(e.target.value || 0), max)); setOrderPackingDrafts(current => ({ ...current, [order.orderId]: next })) }} />
+            </label>
+            <strong style={{ color: '#d7bd7d', paddingBottom: 10 }}>Packing charge: ₹{Number(orderPackingDrafts[order.orderId] ?? order.packingQuantity ?? 0) * packingRate}</strong>
+          </div>}
+          {isWebsiteOrder(order) && String(order.fulfillment || '').toLowerCase() !== 'dine-in' && <div className="admin-payment-line"><span>Packing: <b>{Number(order.packingQuantity || 0)} items × ₹{Number(order.packingRate || 0).toFixed(2)}</b></span><span>Packing charge <b>₹{Number(order.packingCharge || 0).toFixed(2)}</b></span></div>}
+          {isWebsiteOrder(order) ? <div className="admin-order-actions">{['Completed','Dispatched','Cancelled'].includes(order.status) ? <span className="admin-order-final-state">{order.status === 'Dispatched' ? 'Dispatched' : order.status === 'Completed' ? 'Order completed' : 'Order cancelled'}</span> : <button className="admin-finish-order" onClick={() => finishOrder(order)}>{String(order.fulfillment || '').toLowerCase() === 'delivery' ? 'Mark Dispatched' : 'Complete Pickup'}</button>}</div> : (() => { const draft = paymentDraft(order); const decision = orderDecision(order); const isFinal = ['Completed', 'Cancelled'].includes(order.status); const isCancelling = decision === 'Cancelled'; return <><div className="admin-order-controls"><label>Status<select required value={decision} disabled={isFinal} onChange={e => { const nextStatus = e.target.value; setStatusDrafts(current => ({ ...current, [order.orderId]: nextStatus })) }}><option value="">Select status</option><option value="Completed">Completed</option><option value="Cancelled">Cancel</option></select></label></div><div className="admin-order-actions">{!isFinal && !ownerMode && String(order.fulfillment || '').toLowerCase() !== 'delivery' && <button type="button" className="admin-secondary" onClick={() => startEditOrder(order)}>Edit order</button>}{isFinal ? <span className={`admin-order-final-state ${order.status === 'Cancelled' ? 'is-cancelled' : ''}`}>{order.status === 'Completed' ? 'Order finished' : 'Order cancelled'}</span> : <button className={isCancelling ? 'admin-cancel-order' : 'admin-finish-order'} onClick={() => finishOrder(order)}>{isCancelling ? 'Save cancellation' : 'Finish order'}</button>}</div></> })()}
+          {isWebsiteOrder(order) ? <div className="admin-payment-line"><span>Payment status <b style={{color:'#fbbf24'}}>TEST MODE · PENDING</b></span></div> : <div className="admin-payment-line"><span>Received <b>₹{order.amountReceived || 0}</b></span><span>Balance <b>₹{Math.max(0, order.total - (order.amountReceived || 0))}</b></span></div>}
         </article>)}</div> : <div className="admin-empty">{section === 'finished' ? 'No finished orders for this view yet.' : 'Orders appear here after a customer submits checkout.'}</div>}
       </section> : ownerMode && section === 'products' ? <section className="admin-content-panel"><div className="admin-section-heading"><div><h2>Catalog manager</h2><p>Add Pathaneer, Fresh Juice, or any future product category without changing code.</p></div></div>
         <form className="admin-product-form" onSubmit={saveProduct}><h3>{editingId ? 'Edit product' : 'Add a product'}</h3><div className="admin-form-grid"><label>Product name<input required value={productForm.name} onChange={e => setProductForm({ ...productForm, name: e.target.value })} /></label><label>Category<input required list="product-category-options" value={productForm.category} onChange={e => setProductForm({ ...productForm, category: e.target.value })} placeholder="Pathaneer, Fresh Juice…" /><datalist id="product-category-options">{[...new Set(products.map(p => p.category))].map(c => <option key={c} value={c} />)}<option value="Pathaneer"/><option value="Fresh Juice"/></datalist></label><label>Price (₹)<input required min="0" type="number" value={productForm.price} onChange={e => setProductForm({ ...productForm, price: e.target.value })} /></label><label>Image URL<input required type="url" value={productForm.image} onChange={e => setProductForm({ ...productForm, image: e.target.value })} /></label><label className="wide">Short detail<input value={productForm.detail} onChange={e => setProductForm({ ...productForm, detail: e.target.value })} placeholder="Orange · Mint · Fresh Juice" /></label><label className="wide">Description<textarea rows="2" value={productForm.description} onChange={e => setProductForm({ ...productForm, description: e.target.value })} /></label><label className="wide">Ingredients <small>comma separated</small><input value={productForm.ingredients} onChange={e => setProductForm({ ...productForm, ingredients: e.target.value })} /></label><label>Tag<input value={productForm.tag} onChange={e => setProductForm({ ...productForm, tag: e.target.value })} /></label><label className="admin-checkbox"><input type="checkbox" checked={productForm.featured} onChange={e => setProductForm({ ...productForm, featured: e.target.checked })} /> Show in coffee feature section</label>{productForm.featured && <><label>Feature heading<input value={productForm.featureTitle || ''} onChange={e => setProductForm({ ...productForm, featureTitle: e.target.value })} /></label><label>Feature label<input value={productForm.featureEyebrow || ''} onChange={e => setProductForm({ ...productForm, featureEyebrow: e.target.value })} /></label><label className="wide">Feature description<input value={productForm.featureDescription || ''} onChange={e => setProductForm({ ...productForm, featureDescription: e.target.value })} /></label></>}</div><div className="admin-form-buttons"><button className="admin-primary" type="submit"><Save size={15}/>{editingId ? 'Save changes' : 'Add product'}</button>{editingId && <button type="button" className="admin-secondary" onClick={() => { setEditingId(''); setProductForm(emptyProduct) }}>Cancel edit</button>}</div></form>
@@ -336,6 +599,32 @@ export default function AdminDashboard() {
         {generatedKey && <div className="admin-generated-key"><span>Copy this key now. It cannot be retrieved later.</span><code>{generatedKey}</code><button className="admin-secondary" onClick={() => navigator.clipboard.writeText(generatedKey)}>Copy key</button></div>}
         <div className="admin-catalog-list">{staffMembers.length ? staffMembers.map(member => <article key={member.id}><div className="admin-staff-avatar">{member.name.slice(0,1).toUpperCase()}</div><div><b>{member.name}</b><span>{member.id} · {member.active ? 'Active' : 'Disabled'} · Last used: {member.lastUsed ? new Date(member.lastUsed).toLocaleString('en-IN') : 'Never'}</span></div><button onClick={() => toggleStaff(member)}>{member.active ? 'Disable' : 'Enable'}</button></article>) : <div className="admin-empty">No staff keys created yet.</div>}</div>
       </section> : null}
+      {paymentModalOrder && <div className="admin-progress-backdrop" onClick={e => { if (e.target === e.currentTarget) { setPaymentModalOrder(null); setShowPaymentQr(false) } }}><section className="admin-progress-modal" role="dialog" aria-modal="true" aria-labelledby="payment-modal-title" style={{ width: 'min(480px, calc(100vw - 32px))', maxHeight: '88vh', overflowY: 'auto', textAlign: 'left' }}>
+        <span className="admin-kicker">PAYMENT · {paymentModalOrder.orderId}</span>
+        <h2 id="payment-modal-title" style={{ textAlign: 'center' }}>Collect payment</h2>
+        {(() => { const baseTotal = Number(paymentModalOrder.baseTotal ?? paymentModalOrder.total ?? 0); const packCount = Math.max(0, Math.min(Number(packingQuantity || 0), Number(paymentModalOrder.items?.reduce((n, item) => n + Number(item.quantity || 0), 0) || 0))); const packCharge = packCount * packingRate; const due = baseTotal + packCharge; return <div style={{ display: 'grid', gap: 10, margin: '18px 0', padding: 16, borderRadius: 12, background: 'rgba(255,255,255,.04)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Product total</span><strong>₹{baseTotal.toFixed(2)}</strong></div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><span>Packing · {packCount} products × ₹{packingRate.toFixed(2)}</span><strong>₹{packCharge.toFixed(2)}</strong></div>
+          <div style={{ borderTop: '1px solid rgba(255,255,255,.12)', paddingTop: 10, display: 'flex', justifyContent: 'space-between', fontSize: 20 }}><b>Grand total</b><b>₹{due.toFixed(2)}</b></div>
+        </div> })()}
+        <label style={{ display: 'block', marginBottom: 8 }}>Payment method</label>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <button type="button" className={paymentMethod === 'Cash' ? 'admin-primary' : 'admin-secondary'} onClick={() => { setPaymentMethod('Cash'); setShowPaymentQr(false); setError('') }}>Cash</button>
+          <button type="button" className={paymentMethod === 'QR Pay' ? 'admin-primary' : 'admin-secondary'} onClick={() => { setPaymentMethod('QR Pay'); setShowPaymentQr(false); setError('') }}>QR Pay</button>
+        </div>
+        {paymentMethod === 'Cash' ? <div style={{ marginTop: 16 }}>
+          <p style={{ textAlign: 'center', opacity: .8 }}>Collect the exact grand total in cash, then confirm the payment.</p>
+          <button type="button" className="admin-primary" style={{ width: '100%', marginTop: 18 }} onClick={confirmOrderPayment}>Confirm cash & finish order</button>
+        </div> : <div style={{ marginTop: 16, textAlign: 'center' }}>
+          {!showPaymentQr ? <><p>Tap Pay to generate a QR code for the exact order amount.</p><button type="button" className="admin-primary" style={{ width: '100%' }} onClick={() => setShowPaymentQr(true)}>Pay ₹{(Number(paymentModalOrder.baseTotal ?? paymentModalOrder.total ?? 0) + packingQuantity * packingRate).toFixed(2)} · Show QR</button></> : <>
+            {(() => { const due = Number(paymentModalOrder.baseTotal ?? paymentModalOrder.total ?? 0) + packingQuantity * packingRate; const upi = `upi://pay?pa=titus.blaze@oksbi&pn=${encodeURIComponent('Palm Daddy')}&am=${due.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Order ${paymentModalOrder.orderId}`)}`; const qr = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(upi)}`; return <><img src={qr} alt="Dynamic UPI payment QR code" style={{ width: 240, height: 240, maxWidth: '100%', background: '#fff', padding: 10, borderRadius: 12 }} /><p style={{ fontSize: 20, fontWeight: 700 }}>Pay ₹{due.toFixed(2)}</p><p style={{ fontSize: 12, opacity: .75 }}>UPI ID: titus.blaze@oksbi</p></> })()}
+            <p style={{ fontSize: 13 }}>After the customer pays, verify the payment in your UPI/bank app. QR display alone does not confirm payment.</p>
+            <button type="button" className="admin-primary" style={{ width: '100%', marginTop: 8 }} onClick={confirmOrderPayment}>I verified payment · Mark paid & finish</button>
+          </>}
+        </div>}
+        {error && <p role="alert" style={{ color: '#ef9a9a', marginTop: 12 }}>{error}</p>}
+        <button type="button" className="admin-secondary" style={{ width: '100%', marginTop: 12 }} onClick={() => { setPaymentModalOrder(null); setShowPaymentQr(false); setError('') }}>Cancel</button>
+      </section></div>}
       {finishProgress && <div className="admin-progress-backdrop"><section className={`admin-progress-modal is-${finishProgress.phase}`} role="dialog" aria-modal="true" aria-labelledby="order-progress-title">
         {finishProgress.phase === 'saving' ? <div className="admin-progress-visual"><svg viewBox="0 0 56 56" aria-hidden="true"><circle className="admin-progress-track" cx="28" cy="28" r="23"/><circle className="admin-progress-ring" cx="28" cy="28" r="23"/></svg><span>2s</span></div> : <div className={`admin-progress-check ${finishProgress.phase === 'error' ? 'is-error' : ''}`}>{finishProgress.phase === 'success' ? <Check size={30} /> : <X size={28} />}</div>}
         <span className="admin-kicker">ORDER · {finishProgress.orderId}</span>
